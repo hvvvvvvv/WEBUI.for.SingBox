@@ -91,6 +91,64 @@ func TestCoreRecordRemovalMatchesSessionAndPID(t *testing.T) {
 	}
 }
 
+func TestWriteCoreOwnerDoesNotWritePIDFile(t *testing.T) {
+	base := t.TempDir()
+	identity, err := IdentifyProcess(os.Getpid())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := writeCoreOwner(base, coreOwner{Session: "s", Backend: identity, Guard: identity, Core: identity}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(base, corePIDPath)); !os.IsNotExist(err) {
+		t.Fatal("pid.txt must no longer be written", err)
+	}
+}
+
+func exitedPID(t *testing.T) int {
+	t.Helper()
+	cmd := exec.Command(os.Args[0], "-test.run=^$")
+	SetCmdWindowHidden(cmd)
+	if err := cmd.Run(); err != nil {
+		t.Fatal(err)
+	}
+	return cmd.Process.Pid
+}
+
+func TestWaitCoreShutdownClearsStaleLegacyPID(t *testing.T) {
+	base := t.TempDir()
+	path := filepath.Join(base, corePIDPath)
+	_ = os.MkdirAll(filepath.Dir(path), 0755)
+	if err := os.WriteFile(path, []byte(strconv.Itoa(exitedPID(t))), 0644); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := WaitCoreShutdown(ctx, base); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Fatal("stale legacy PID record remains", err)
+	}
+}
+
+func TestWaitCoreShutdownRefusesLiveLegacyPID(t *testing.T) {
+	base := t.TempDir()
+	path := filepath.Join(base, corePIDPath)
+	_ = os.MkdirAll(filepath.Dir(path), 0755)
+	if err := os.WriteFile(path, []byte(strconv.Itoa(os.Getpid())), 0644); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := WaitCoreShutdown(ctx, base); err == nil {
+		t.Fatal("accepted a live legacy PID")
+	}
+	if _, err := os.Stat(path); err != nil {
+		t.Fatal("live legacy PID record removed", err)
+	}
+}
+
 func TestPrepareCoreStopsVerifiedLegacyProcess(t *testing.T) {
 	base := t.TempDir()
 	name := "sing-box"

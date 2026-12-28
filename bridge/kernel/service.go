@@ -25,7 +25,6 @@ import (
 
 const (
 	coreWorkingDirectory    = "data/sing-box"
-	corePidFilePath         = coreWorkingDirectory + "/pid.txt"
 	coreStopOutputKeyword   = "sing-box started"
 	coreConfigRelativePath  = coreWorkingDirectory + "/config.json"
 	kernelStateChangedEvent = "kernelStateChanged"
@@ -443,7 +442,6 @@ func (s *Service) launchPreparedCore(ctx context.Context, profile *profilev1.Pro
 				}
 			},
 			OnStarted:         func(pid int) { s.updateCoreState(func() { s.corePID = pid }) },
-			PIDFile:           corePidFilePath,
 			StopOutputKeyword: coreStopOutputKeyword,
 			Env:               runtimeCfg.Env,
 			OnExit:            s.handleCoreProcessExit,

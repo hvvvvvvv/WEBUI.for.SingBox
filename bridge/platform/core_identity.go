@@ -107,10 +107,9 @@ func writeCoreOwner(base string, owner coreOwner) error {
 	if err != nil {
 		return err
 	}
-	if err := storage.AtomicWriteFile(filepath.Join(base, coreOwnerPath), data, 0600); err != nil {
-		return err
-	}
-	return storage.AtomicWriteFile(filepath.Join(base, corePIDPath), []byte(strconv.Itoa(owner.Core.PID)), 0644)
+	// process.json is the only ownership record. pid.txt is no longer written; it
+	// is read only to migrate cores started by older versions.
+	return storage.AtomicWriteFile(filepath.Join(base, coreOwnerPath), data, 0600)
 }
 
 func readCoreOwner(base string) (coreOwner, error) {
@@ -321,14 +320,7 @@ func WaitCoreShutdown(ctx context.Context, base string) error {
 	defer lock.Close()
 	owner, err := readCoreOwner(base)
 	if errors.Is(err, os.ErrNotExist) {
-		data, e := os.ReadFile(filepath.Join(base, corePIDPath))
-		if e != nil && !errors.Is(e, os.ErrNotExist) {
-			return e
-		}
-		if strings.TrimSpace(string(data)) != "" {
-			return errors.New("core PID record remains; refusing application replacement")
-		}
-		return nil
+		return clearStaleLegacyPID(base)
 	}
 	if err != nil {
 		return err
@@ -337,6 +329,50 @@ func WaitCoreShutdown(ctx context.Context, base string) error {
 		if err := WaitProcessExit(ctx, identity); err != nil {
 			return err
 		}
+	}
+	return nil
+}
+
+// clearStaleLegacyPID removes a legacy pid.txt whose process has exited. A live
+// process is never signalled here; the update is refused instead.
+func clearStaleLegacyPID(base string) error {
+	pidPath := filepath.Join(base, corePIDPath)
+	data, err := os.ReadFile(pidPath)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	text := strings.TrimSpace(string(data))
+	if text == "" {
+		return removeIfExists(pidPath)
+	}
+	pid, err := strconv.Atoi(text)
+	if err != nil || pid <= 0 {
+		return errors.New("invalid legacy core PID record; refusing application replacement")
+	}
+	p, err := os.FindProcess(pid)
+	if err != nil {
+		if isNoSuchProcess(err) {
+			return removeIfExists(pidPath)
+		}
+		return err
+	}
+	defer p.Release()
+	alive, err := IsProcessAlive(p)
+	if err != nil {
+		return err
+	}
+	if alive {
+		return fmt.Errorf("legacy core PID %d is still running; refusing application replacement", pid)
+	}
+	return removeIfExists(pidPath)
+}
+
+func removeIfExists(path string) error {
+	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
 	}
 	return nil
 }

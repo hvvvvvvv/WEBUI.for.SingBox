@@ -21,6 +21,9 @@ func equalPlatformPath(a, b string) bool { return a == b }
 // must instead observe the write error and clean up its child first.
 func prepareCoreGuardIO() { signal.Ignore(syscall.SIGPIPE) }
 
+// os.FindProcess never fails for a missing PID on Unix; IsProcessAlive reports it.
+func isNoSuchProcess(err error) bool { return errors.Is(err, syscall.ESRCH) }
+
 func SendExitSignal(p *os.Process) error {
 	return p.Signal(syscall.SIGINT)
 }
