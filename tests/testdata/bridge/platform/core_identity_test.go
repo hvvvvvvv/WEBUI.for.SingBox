@@ -41,6 +41,27 @@ func TestPrepareCoreRefusesActiveOwner(t *testing.T) {
 	}
 }
 
+func TestPrepareCoreClearsRecordWithReusedPIDs(t *testing.T) {
+	// After a power loss the container backend is PID 1 again, so every PID in
+	// the stale record may now name an unrelated, newer process.
+	base := t.TempDir()
+	reused, err := IdentifyProcess(os.Getpid())
+	if err != nil {
+		t.Fatal(err)
+	}
+	reused.Created--
+	owner := coreOwner{Session: "stale", Backend: reused, Guard: reused, Core: reused}
+	if err := writeCoreOwner(base, owner); err != nil {
+		t.Fatal(err)
+	}
+	if err := PrepareCore(context.Background(), base); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(base, coreOwnerPath)); !os.IsNotExist(err) {
+		t.Fatal("stale ownership record remains", err)
+	}
+}
+
 func TestIdentityRejectsReusedPID(t *testing.T) {
 	identity, err := IdentifyProcess(os.Getpid())
 	if err != nil {

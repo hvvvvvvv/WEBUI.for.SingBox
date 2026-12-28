@@ -21,6 +21,10 @@ const corePIDPath = "data/sing-box/pid.txt"
 
 var ErrCoreExitUnconfirmed = errors.New("core exit could not be confirmed")
 
+// errIdentityChanged means the recorded PID now belongs to a different process.
+// Signalling it is refused, but it also proves the recorded process has exited.
+var errIdentityChanged = errors.New("process identity changed")
+
 type ProcessIdentity struct {
 	PID        int    `json:"pid"`
 	Created    int64  `json:"created"`
@@ -56,6 +60,9 @@ func identityAlive(identity ProcessIdentity) (bool, error) {
 	}
 	p, err := os.FindProcess(identity.PID)
 	if err != nil {
+		if isNoSuchProcess(err) {
+			return false, nil
+		}
 		return false, err
 	}
 	defer p.Release()
@@ -82,12 +89,30 @@ func identityAlive(identity ProcessIdentity) (bool, error) {
 		if stillAlive, checkErr := IsProcessAlive(p); checkErr == nil && !stillAlive {
 			return false, nil
 		}
+		// The executable of another user's process may be unreadable, while its
+		// creation time usually is. A different creation time proves PID reuse.
+		if proc, procErr := process.NewProcess(int32(identity.PID)); procErr == nil {
+			if created, createdErr := proc.CreateTime(); createdErr == nil && created != identity.Created {
+				return false, fmt.Errorf("process %d %w; refusing to signal it", identity.PID, errIdentityChanged)
+			}
+		}
 		return false, fmt.Errorf("verify process %d: %w", identity.PID, err)
 	}
 	if current.Created != identity.Created || !samePath(current.Executable, identity.Executable) {
-		return false, fmt.Errorf("process %d identity changed; refusing to signal it", identity.PID)
+		return false, fmt.Errorf("process %d %w; refusing to signal it", identity.PID, errIdentityChanged)
 	}
 	return true, nil
+}
+
+// recordedProcessAlive reports whether a process from an ownership record still
+// runs. A reused PID means the recorded process is gone, for example after a
+// power loss or a container restart where the backend is PID 1 again.
+func recordedProcessAlive(identity ProcessIdentity) (bool, error) {
+	alive, err := identityAlive(identity)
+	if errors.Is(err, errIdentityChanged) {
+		return false, nil
+	}
+	return alive, err
 }
 
 func samePath(a, b string) bool {
@@ -179,7 +204,7 @@ func PrepareCore(ctx context.Context, base string) error {
 	owner, err := readCoreOwner(base)
 	if err == nil {
 		for _, identity := range []ProcessIdentity{owner.Backend, owner.Guard} {
-			alive, checkErr := identityAlive(identity)
+			alive, checkErr := recordedProcessAlive(identity)
 			if checkErr != nil {
 				return checkErr
 			}
@@ -187,7 +212,9 @@ func PrepareCore(ctx context.Context, base string) error {
 				return fmt.Errorf("core is still owned by process %d", identity.PID)
 			}
 		}
-		if alive, err := identityAlive(owner.Core); err != nil {
+		// terminateIdentity re-verifies the identity before every signal, so a
+		// PID reused between these checks is still never signalled.
+		if alive, err := recordedProcessAlive(owner.Core); err != nil {
 			return err
 		} else if alive {
 			if err := terminateIdentity(ctx, owner.Core, true); err != nil {
