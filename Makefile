@@ -1,5 +1,5 @@
 OUTPUT_DIR ?= build/bin
-APP_VERSION ?= 1.1.4
+APP_VERSION ?= 1.1.5
 VERSION ?= $(APP_VERSION)
 BUF ?= buf
 
